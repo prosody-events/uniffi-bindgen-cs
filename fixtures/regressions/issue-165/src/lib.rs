@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Waker};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum AsyncCallbackError {
@@ -43,6 +45,46 @@ pub async fn call_do_async_void_throws(
     v: String,
 ) -> Result<(), AsyncCallbackError> {
     callback.do_async_void_throws(v).await
+}
+
+static LIVE_TOKENS: AtomicU32 = AtomicU32::new(0);
+
+/// An argument that counts its live instances.
+#[derive(uniffi::Object)]
+pub struct CountedToken;
+
+impl CountedToken {
+    fn new() -> Arc<Self> {
+        LIVE_TOKENS.fetch_add(1, Ordering::SeqCst);
+        Arc::new(Self)
+    }
+}
+
+impl Drop for CountedToken {
+    fn drop(&mut self) {
+        LIVE_TOKENS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[uniffi::export]
+pub fn live_tokens() -> u32 {
+    LIVE_TOKENS.load(Ordering::SeqCst)
+}
+
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait TokenCallback: Send + Sync {
+    async fn take(&self, token: Arc<CountedToken>);
+}
+
+/// Starts `count` callbacks and drops each future right after its first poll.
+#[uniffi::export]
+pub fn start_and_drop(callback: Arc<dyn TokenCallback>, count: u32) {
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..count {
+        let mut future = callback.take(CountedToken::new());
+        let _ = future.as_mut().poll(&mut context);
+    }
 }
 
 uniffi::setup_scaffolding!();

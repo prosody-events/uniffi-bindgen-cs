@@ -34,6 +34,15 @@ class CSharpAsyncCallback : AsyncCallback
     }
 }
 
+class CSharpTokenCallback : TokenCallback
+{
+    public Task Take(CountedToken token)
+    {
+        token.Dispose();
+        return Task.CompletedTask;
+    }
+}
+
 public class TestAsyncCallbackInterface
 {
     [Fact]
@@ -88,5 +97,17 @@ public class TestAsyncCallbackInterface
             System.AppDomain.CurrentDomain.FirstChanceException -= handler;
         }
         Assert.False(sawODE, "ObjectDisposedException was raised during normal async callback completion — MarkDropped guard may have regressed");
+    }
+
+    // Rust drops most of these futures before the thread pool starts their callbacks.
+    // Each callback must still run, because its body lifts and releases the arguments.
+    [Fact]
+    public void TestDroppedCallbackReleasesItsArguments()
+    {
+        Issue165Methods.StartAndDrop(new CSharpTokenCallback(), 1000);
+
+        System.Threading.SpinWait.SpinUntil(
+            () => Issue165Methods.LiveTokens() == 0, System.TimeSpan.FromSeconds(30));
+        Assert.Equal(0u, Issue165Methods.LiveTokens());
     }
 }

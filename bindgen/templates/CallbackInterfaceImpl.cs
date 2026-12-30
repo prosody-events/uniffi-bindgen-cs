@@ -76,8 +76,7 @@ class {{ callback_impl_name }} {
             return;
         }
 
-        // Optimization: skip queuing if already cancelled before Task.Run schedules.
-        // TryInvokeCallback is the definitive cancellation guard inside the task body.
+        // Pass no token here: a cancelled task never starts, so it never lifts and releases its arguments.
         Task.Run(async () => {
             var ret = new _UniFFILib.{{ meth.foreign_future_ffi_result_struct().name()|ffi_struct_name }}();
             ret.@callStatus = new UniffiRustCallStatus();
@@ -160,7 +159,7 @@ class {{ callback_impl_name }} {
             } finally {
                 futureHandle.Dispose();
             }
-        }, futureHandle.Cts.Token);
+        });
         {%- endif %}
     }
     {%- endfor %}

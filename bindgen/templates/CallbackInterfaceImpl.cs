@@ -76,13 +76,18 @@ class {{ callback_impl_name }} {
             return;
         }
 
-        // Pass no token here: a cancelled task never starts, so it never lifts and releases its arguments.
+        // Pass no token here: a cancelled task never starts, so nothing would own and release its arguments.
         Task.Run(async () => {
             var ret = new _UniFFILib.{{ meth.foreign_future_ffi_result_struct().name()|ffi_struct_name }}();
             ret.@callStatus = new UniffiRustCallStatus();
 
             try {
             try {
+            {%- for arg in meth.arguments() %}
+            var _uniffiArg{{ loop.index }} = {{ arg|lift_fn }}({{ arg.name()|var_name }});
+            {%- endfor %}
+            // The arguments have owners now, so a dropped call can stop here.
+            futureHandle.Cts.Token.ThrowIfCancellationRequested();
 
             {%- match meth.return_type() %}
             {%- when Some with (return_type) %}
@@ -92,12 +97,13 @@ class {{ callback_impl_name }} {
 
             await uniffiObject.{{ meth.name()|fn_name }}(
                 {%- for arg in meth.arguments() %}
-                {{ arg|lift_fn }}({{ arg.name()|var_name }}){%- if !loop.last %}, {% endif -%}
+                _uniffiArg{{ loop.index }}{%- if !loop.last %}, {% endif -%}
                 {%- endfor %})
             #if NET6_0_OR_GREATER
                 .WaitAsync(futureHandle.Cts.Token)
             #endif
                 ;
+            futureHandle.Cts.Token.ThrowIfCancellationRequested();
 
             {%- match meth.return_type() %}
             {%- when Some with (return_type) %}
@@ -108,6 +114,9 @@ class {{ callback_impl_name }} {
             {%- endmatch %}
 
             ret.@callStatus.code = UniffiCallbackResponseStatus.SUCCESS;
+            } catch (System.Exception) when (futureHandle.Cts.IsCancellationRequested) {
+                // Rust dropped the future, so nothing would free an error buffer.
+                ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
             {%- match meth.throws_type() %}
             {%- when Some with (error_type) %}
             } catch ({{ error_type|type_name(ci) }} e) {
@@ -117,11 +126,6 @@ class {{ callback_impl_name }} {
                 } catch {
                     ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
                 }
-            } catch (OperationCanceledException) when (futureHandle.Cts.IsCancellationRequested) {
-                ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
-                try {
-                    ret.@callStatus.error_buf = FfiConverterString.INSTANCE.Lower("Future cancelled");
-                } catch { }
             } catch (System.Exception e) {
                 ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
                 try {
@@ -131,11 +135,6 @@ class {{ callback_impl_name }} {
                 }
             }
             {%- when None %}
-            } catch (OperationCanceledException) when (futureHandle.Cts.IsCancellationRequested) {
-                ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
-                try {
-                    ret.@callStatus.error_buf = FfiConverterString.INSTANCE.Lower("Future cancelled");
-                } catch { }
             } catch (System.Exception e) {
                 ret.@callStatus.code = UniffiCallbackResponseStatus.UNEXPECTED_ERROR;
                 try {

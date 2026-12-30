@@ -36,8 +36,11 @@ class CSharpAsyncCallback : AsyncCallback
 
 class CSharpTokenCallback : TokenCallback
 {
+    public int Calls;
+
     public Task Take(CountedToken token)
     {
+        System.Threading.Interlocked.Increment(ref Calls);
         token.Dispose();
         return Task.CompletedTask;
     }
@@ -100,14 +103,19 @@ public class TestAsyncCallbackInterface
     }
 
     // Rust drops most of these futures before the thread pool starts their callbacks.
-    // Each callback must still run, because its body lifts and releases the arguments.
     [Fact]
     public void TestDroppedCallbackReleasesItsArguments()
     {
-        Issue165Methods.StartAndDrop(new CSharpTokenCallback(), 1000);
+        var callback = new CSharpTokenCallback();
+        Issue165Methods.StartAndDrop(callback, 1000);
 
-        System.Threading.SpinWait.SpinUntil(
-            () => Issue165Methods.LiveTokens() == 0, System.TimeSpan.FromSeconds(30));
+        // A skipped callback leaves its arguments to the finalizer.
+        System.Threading.SpinWait.SpinUntil(() => {
+            System.GC.Collect();
+            System.GC.WaitForPendingFinalizers();
+            return Issue165Methods.LiveTokens() == 0;
+        }, System.TimeSpan.FromSeconds(30));
         Assert.Equal(0u, Issue165Methods.LiveTokens());
+        Assert.True(callback.Calls < 1000, "a callback ran for every dropped future");
     }
 }
